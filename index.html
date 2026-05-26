@@ -1,1 +1,375 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wybór atrakcji z CSV</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100 min-h-screen p-6">
+  <div class="max-w-7xl mx-auto">
+    <div class="bg-white rounded-3xl shadow-xl p-6 mb-6">
+      <h1 class="text-3xl font-bold mb-2">Planner atrakcji</h1>
+      <p class="text-gray-600 mb-4">
+        Wybieraj atrakcje, które Cię interesują. Wybrane pozycje zostaną zapamiętane w przeglądarce! Możesz też wyeksportować lub zaimportować swoje ulubione.
+      </p>
 
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6 p-4 bg-gray-50 rounded-2xl border">
+        <div>
+          <label class="block text-xs font-bold text-gray-500 uppercase mb-1">Wgraj plik (CSV lub JSON)</label>
+          <input
+            id="fileInput"
+            type="file"
+            accept=".csv, .txt, .json"
+            class="border rounded-xl p-1.5 bg-white cursor-pointer w-full text-sm"
+          />
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-gray-500 uppercase mb-1">Szukaj</label>
+          <input
+            id="searchInput"
+            type="text"
+            placeholder="Szukaj atrakcji..."
+            class="border rounded-xl px-4 py-2 w-full text-sm"
+          />
+        </div>
+        <div class="flex items-end gap-2 lg:col-span-2">
+          <button
+            id="showFavorites"
+            class="bg-black text-white px-3 py-2 rounded-xl hover:scale-105 transition text-xs font-medium flex-1"
+          >
+            Pokaż wybrane
+          </button>
+          <button
+            id="hideUnavailable"
+            class="bg-red-600 text-white px-3 py-2 rounded-xl hover:scale-105 transition text-xs font-medium flex-1"
+          >
+            Ukryj niedostępne
+          </button>
+          <button
+            id="downloadFavorites"
+            class="bg-blue-600 text-white px-3 py-2 rounded-xl hover:scale-105 transition text-xs font-medium flex-1"
+          >
+            Pobierz .JSON
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="stats" class="mb-4 text-gray-700 font-medium text-lg">Wyświetlane atrakcje: 0</div>
+
+    <div class="bg-yellow-100 border border-yellow-300 rounded-2xl p-4 mb-6 text-sm text-gray-700 flex flex-col gap-1">
+      <div>💡 Każda karta pokazuje wyraźnie dzień, godzinę rozpoczęcia i zakończenia oraz lokalizację wydarzenia.</div>
+      <div class="flex flex-wrap gap-4 mt-1 font-semibold">
+        <span class="text-red-700">🔴 Czerwona ramka: Całkowicie nie zdążysz.</span>
+        <span class="text-yellow-700">🟡 Żółta ramka: Spóźnisz się na początek (ale jeszcze trwa).</span>
+      </div>
+    </div>
+
+    <div id="cards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5"></div>
+  </div>
+
+  <script>
+    // POPRAWIONY URL DO RAW GITHUB USERCONTENT
+    const CSV_URL = 'https://raw.githubusercontent.com/SzeligaMateusz/szeligamateusz.github.io/4a0a9217c5431fbd7287ba3688c74f2673bd1937/my_pyrkon%20(1).csv'; 
+
+    let attractions = [];
+    let showOnlyFavorites = false;
+    let hideUnavailableCards = false;
+
+    const cardsContainer = document.getElementById('cards');
+    const searchInput = document.getElementById('searchInput');
+    const stats = document.getElementById('stats');
+    const hideUnavailableBtn = document.getElementById('hideUnavailable');
+
+    document.getElementById('fileInput').addEventListener('change', handleFile);
+    searchInput.addEventListener('input', renderCards);
+
+    document.getElementById('showFavorites').addEventListener('click', () => {
+      showOnlyFavorites = !showOnlyFavorites;
+      document.getElementById('showFavorites').innerText = showOnlyFavorites ? 'Pokaż wszystkie' : 'Pokaż wybrane';
+      renderCards();
+    });
+
+    hideUnavailableBtn.addEventListener('click', () => {
+      hideUnavailableCards = !hideUnavailableCards;
+      hideUnavailableBtn.innerText = hideUnavailableCards ? 'Pokaż niedostępne' : 'Ukryj niedostępne';
+      if (hideUnavailableCards) {
+        hideUnavailableBtn.classList.replace('bg-red-600', 'bg-gray-600');
+      } else {
+        hideUnavailableBtn.classList.replace('bg-gray-600', 'bg-red-600');
+      }
+      renderCards();
+    });
+
+    document.getElementById('downloadFavorites').addEventListener('click', exportFavoritesToJSON);
+
+    // Automatyczne pobieranie pliku z GitHuba
+    window.addEventListener('DOMContentLoaded', () => {
+      fetch(CSV_URL)
+        .then(response => {
+          if (!response.ok) throw new Error('Błąd pobierania pliku z GitHub.');
+          return response.text();
+        })
+        .then(text => parseCSV(text))
+        .catch(err => console.log("Błąd ładowania z GitHuba, czekam na plik ręczny:", err.message));
+    });
+
+    function getSavedFavorites() {
+      const saved = localStorage.getItem('pyrkon_favorites');
+      return saved ? JSON.parse(saved) : [];
+    }
+
+    function saveFavorites() {
+      const favoriteKeys = attractions
+        .filter(a => a.favorite)
+        .map(a => `${a.tytul}_${a.godzina}`);
+      localStorage.setItem('pyrkon_favorites', JSON.stringify(favoriteKeys));
+    }
+
+    function handleFile(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      const extension = file.name.split('.').pop().toLowerCase();
+
+      reader.onload = function(e) {
+        const text = e.target.result;
+        if (extension === 'json') {
+          parseJSONFavorites(text);
+        } else {
+          parseCSV(text);
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+
+    function parseCSV(text) {
+      const lines = text.split('\n').filter(line => line.trim() !== '');
+      const savedFavorites = getSavedFavorites();
+
+      attractions = lines.map((line, index) => {
+        const values = line.split(';').map(val => val.trim().replace(/^"|"$/g, ''));
+        const tytul = values[3] || 'Bez tytułu';
+        const godzina = values[1] || '';
+        const kluczAtrakcji = `${tytul}_${godzina}`;
+
+        return {
+          id: index,
+          data: values[0] || '',
+          godzina: godzina,
+          prowadzacy: values[2] || 'Brak informacji',
+          tytul: tytul,
+          opis: values[4] || '',
+          sala: values[5] || 'Nieznana',
+          strefa: values[6] || 'Ogólna',
+          favorite: savedFavorites.includes(kluczAtrakcji)
+        };
+      });
+
+      if (attractions.length > 0 && attractions[0].data.toLowerCase().includes('data')) {
+        attractions.shift();
+      }
+
+      renderCards();
+    }
+
+    function parseJSONFavorites(text) {
+      try {
+        const importedKeys = JSON.parse(text);
+        if (!Array.isArray(importedKeys)) {
+          alert('Nieprawidłowy format pliku JSON.');
+          return;
+        }
+        localStorage.setItem('pyrkon_favorites', JSON.stringify(importedKeys));
+        
+        if (attractions.length > 0) {
+          attractions.forEach(a => {
+            const key = `${a.tytul}_${a.godzina}`;
+            a.favorite = importedKeys.includes(key);
+          });
+          renderCards();
+          alert('Pomyślnie wczytano ulubione z pliku JSON!');
+        } else {
+          alert('Ulubione wczytane! Wgraj plik CSV, aby je zobaczyć.');
+        }
+      } catch (e) {
+        alert('Błąd pliku JSON: ' + e.message);
+      }
+    }
+
+    function exportFavoritesToJSON() {
+      const favoriteKeys = attractions
+        .filter(a => a.favorite)
+        .map(a => `${a.tytul}_${a.godzina}`);
+
+      if(favoriteKeys.length === 0) {
+        alert("Brak ulubionych do pobrania!");
+        return;
+      }
+
+      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(favoriteKeys, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute("href", dataStr);
+      downloadAnchor.setAttribute("download", "moje_ulubione.json");
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+    }
+
+    // Funkcja analizująca czas i zwracająca typ statusu: 'ok', 'late' (żółty), 'missed' (czerwony)
+    function getTimeStatus(dzien, godzinaStr) {
+      if (!godzinaStr || !dzien) return 'ok';
+      
+      const parts = godzinaStr.split('-');
+      const startStr = parts[0] ? parts[0].trim() : '';
+      const endStr = parts[1] ? parts[1].trim() : '';
+
+      const [startHours, startMinutes] = startStr.split(':').map(Number);
+      const [endHours, endMinutes] = endStr.split(':').map(Number);
+      
+      if (isNaN(startHours) || isNaN(startMinutes)) return 'ok';
+
+      const startTotal = startHours * 60 + startMinutes;
+      // Jeśli brak godziny zakończenia, zakładamy czas trwania jako start + 60 min
+      const endTotal = (!isNaN(endHours) && !isNaN(endMinutes)) ? (endHours * 60 + endMinutes) : (startTotal + 60);
+      
+      const dzienLower = dzien.toLowerCase();
+      const isPiatek = dzienLower.includes('piątek') || dzienLower.includes('pia') || dzienLower.includes('pt');
+      const isNiedziela = dzienLower.includes('niedziela') || dzienLower.includes('nd');
+
+      // Piątek: przyjazd o 21:00 (1260 minut)
+      if (isPiatek) {
+        if (startTotal >= 21 * 60) {
+          return 'ok'; // Zaczyna się po Twoim przyjeździe -> idealnie
+        } else if (endTotal > 21 * 60) {
+          return 'late'; // Zaczęło się wcześniej, ale kończy po 21:00 -> spóźnisz się
+        } else {
+          return 'missed'; // Zaczęło się i skończyło zanim przyjedziesz -> przepadło
+        }
+      }
+
+      // Niedziela: wyjazd o 10:15 (615 minut)
+      if (isNiedziela) {
+        if (startTotal >= (10 * 60 + 15)) {
+          return 'missed'; // Zaczyna się kiedy już Cię nie ma -> przepadło
+        }
+      }
+
+      return 'ok';
+    }
+
+    function renderCards() {
+      const query = searchInput.value.toLowerCase();
+
+      let filtered = attractions.filter(a => {
+        const searchable = `${a.tytul} ${a.opis} ${a.prowadzacy} ${a.strefa} ${a.sala}`.toLowerCase();
+        const matchesSearch = searchable.includes(query);
+        const matchesFavorites = showOnlyFavorites ? a.favorite : true;
+        
+        // Logika ukrywania całkowicie niedostępnych (czerwonych) kafelków
+        const status = getTimeStatus(a.data, a.godzina);
+        const matchesAvailability = hideUnavailableCards ? (status !== 'missed') : true;
+
+        return matchesSearch && matchesFavorites && matchesAvailability;
+      });
+
+      stats.innerText = `Wyświetlane atrakcje: ${filtered.length}`;
+      cardsContainer.innerHTML = '';
+
+      if (filtered.length === 0) {
+        cardsContainer.innerHTML = `
+          <div class="text-gray-500 italic col-span-full text-center py-12 bg-white rounded-3xl shadow-sm">
+            Brak atrakcji spełniających kryteria.
+          </div>
+        `;
+        return;
+      }
+
+      filtered.forEach(attraction => {
+        const status = getTimeStatus(attraction.data, attraction.godzina);
+        const card = document.createElement('div');
+
+        let borderClass = 'border-transparent';
+        let bgClass = 'bg-white';
+        
+        if (attraction.favorite) {
+          borderClass = 'border-green-500';
+          bgClass = 'bg-green-50/20';
+        }
+        
+        // Nakładanie kolorów ramek na podstawie czasu
+        if (status === 'late') {
+          borderClass = 'border-yellow-500 ring-4 ring-yellow-100';
+          bgClass = 'bg-yellow-50/20';
+        } else if (status === 'missed') {
+          borderClass = 'border-red-500 ring-4 ring-red-100';
+          bgClass = 'bg-red-50/30';
+        }
+
+        card.className = `${bgClass} rounded-3xl shadow-lg p-5 flex flex-col justify-between hover:shadow-2xl transition duration-300 border-2 ${borderClass}`;
+
+        card.innerHTML = `
+          <div>
+            <div class="flex justify-between items-start gap-3 mb-4">
+              <div class="flex flex-col gap-2 w-full">
+                <div class="flex flex-wrap gap-2 items-center">
+                  <span class="bg-red-500 text-white px-3 py-1.5 rounded-xl font-bold text-xs shadow">
+                    📅 ${attraction.data}
+                  </span>
+                  <span class="bg-green-500 text-white px-3 py-1.5 rounded-xl font-bold text-xs shadow">
+                    ⏰ ${attraction.godzina}
+                  </span>
+                </div>
+                <div class="flex flex-wrap gap-2 mt-1">
+                  <span class="bg-purple-200 text-purple-800 px-2.5 py-1 rounded-full text-xs font-semibold">
+                    🎮 ${attraction.strefa}
+                  </span>
+                  <span class="bg-blue-200 text-blue-800 px-2.5 py-1 rounded-full text-xs font-semibold">
+                    📍 ${attraction.sala}
+                  </span>
+                </div>
+              </div>
+              <button
+                class="favoriteBtn text-3xl hover:scale-125 transition focus:outline-none select-none"
+                data-id="${attraction.id}"
+              >
+                ${attraction.favorite ? '⭐' : '☆'}
+              </button>
+            </div>
+
+            <h2 class="text-xl font-extrabold mb-3 leading-tight text-gray-900">
+              ${attraction.tytul}
+            </h2>
+
+            <p class="text-gray-700 mb-5 text-sm leading-relaxed">
+              ${attraction.opis}
+            </p>
+          </div>
+
+          <div class="text-xs text-gray-500 font-medium pt-3 border-t border-gray-100 mt-auto">
+            <strong>Prowadzący:</strong> ${attraction.prowadzacy || 'Brak'}
+          </div>
+        `;
+
+        cardsContainer.appendChild(card);
+      });
+
+      document.querySelectorAll('.favoriteBtn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = Number(btn.dataset.id);
+          const attraction = attractions.find(a => a.id === id);
+
+          if (attraction) {
+            attraction.favorite = !attraction.favorite;
+            saveFavorites();
+            renderCards();
+          }
+        });
+      });
+    }
+  </script>
+</body>
+</html>
